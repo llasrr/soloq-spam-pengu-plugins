@@ -1,0 +1,217 @@
+/**
+ * @author llasrr
+ * @name auto-queue
+ * @description Auto honor + auto re-queue for Ranked Solo/Duo 🐧
+ */
+
+const QUEUE_ID = 420; // Ranked Solo/Duo
+let enabled = true;
+let armed = false;
+let queuing = false;
+let honorDone = false;
+
+// ── LCU helper ────────────────────────────────────────────────────────────────
+
+async function lcu(method, path, body) {
+    const opts = { method, headers: { "Content-Type": "application/json" } };
+    if (body !== undefined) opts.body = JSON.stringify(body);
+    try {
+        const r = await fetch(path, opts);
+        if (r.status === 204 || r.status === 404) return null;
+        return await r.json();
+    } catch { return null; }
+}
+
+// ── Auto honor ────────────────────────────────────────────────────────────────
+
+async function waitForBallot(context) {
+    // Try immediately first
+    const initial = await lcu("GET", "/lol-honor-v2/v1/ballot");
+    if (initial && (initial.eligibleAllies?.length || initial.eligibleOpponents?.length)) {
+        return initial;
+    }
+
+    // Otherwise wait for the socket to deliver it
+    return new Promise((resolve) => {
+        const { disconnect } = context.socket.observe("/lol-honor-v2/v1/ballot", (e) => {
+            if (e.data && (e.data.eligibleAllies?.length || e.data.eligibleOpponents?.length)) {
+                disconnect();
+                resolve(e.data);
+            }
+        });
+    });
+}
+
+async function autoHonor(context) {
+    try {
+        const ballot = await waitForBallot(context);
+        if (!ballot) return;
+
+        const candidates = [...(ballot.eligibleAllies || []), ...(ballot.eligibleOpponents || [])];
+        const voteCount = ballot.votePool?.votes || 1;
+
+        if (candidates.length > 0) {
+            const shuffled = [...candidates].sort(() => 0.5 - Math.random());
+            const promises = [];
+            for (let i = 0; i < Math.min(voteCount, shuffled.length); i++) {
+                const target = shuffled[i];
+                promises.push(lcu("POST", "/lol-honor/v1/honor", {
+                    honorType: "HEART",
+                    recipientPuuid: target.puuid
+                }));
+            }
+            await Promise.all(promises);
+        }
+
+        // Finalize ballot
+        await fetch("/lol-honor/v1/ballot", { method: "POST" });
+        // Ack level-up animation
+        await fetch("/lol-honor-v2/v1/level-change/ack", { method: "POST" }).catch(() => {});
+
+    } catch (e) {
+        console.error("[auto-queue] Honor error:", e);
+    }
+}
+
+// ── Auto re-queue ─────────────────────────────────────────────────────────────
+
+async function reQueue() {
+    if (!enabled || queuing) return;
+    queuing = true;
+    try {
+        await lcu("POST", "/lol-lobby/v2/play-again");
+        await new Promise(r => setTimeout(r, 500));
+        await lcu("POST", "/lol-lobby/v2/lobby", { queueId: QUEUE_ID });
+        await new Promise(r => setTimeout(r, 500));
+        await lcu("POST", "/lol-lobby/v2/lobby/matchmaking/search");
+        showToast("Re-queuing for Ranked Solo/Duo…");
+    } finally {
+        queuing = false;
+    }
+}
+
+// ── Main ──────────────────────────────────────────────────────────────────────
+
+export function init(context) {
+    context.socket.observe("/lol-gameflow/v1/gameflow-phase", async (e) => {
+        const phase = e.data;
+
+        // Arm on pre-EOG phases + trigger honor
+        if (phase === "WaitingForStats" || phase === "PreEndOfGame") {
+            armed = true;
+            if (!honorDone) {
+                honorDone = true;
+                await autoHonor(context);
+            }
+            return;
+        }
+
+        // Fire re-queue on EndOfGame
+        if (phase === "EndOfGame") {
+            armed = true;
+            if (!honorDone) {
+                honorDone = true;
+                await autoHonor(context);
+            }
+            armed = false;
+            reQueue();
+            return;
+        }
+
+        // Reset on anything else (back in lobby/none)
+        armed = false;
+        queuing = false;
+        honorDone = false;
+    });
+
+    window.addEventListener("load", injectUI);
+}
+
+// ── Toast ─────────────────────────────────────────────────────────────────────
+
+function showToast(message) {
+    const old = document.getElementById("aq-toast");
+    if (old) old.remove();
+    const t = document.createElement("div");
+    t.id = "aq-toast";
+    t.textContent = message;
+    Object.assign(t.style, {
+        position: "fixed", top: "12%", right: "12px",
+        background: "#010a13", color: "#c89b3c",
+        border: "1px solid #c89b3c", padding: "8px 16px",
+        borderRadius: "2px", fontSize: "12px", zIndex: "9999",
+        fontFamily: "LoL Display, Arial, sans-serif",
+        boxShadow: "0 0 10px rgba(200,155,60,0.3)",
+        opacity: "1", transition: "opacity 0.4s ease", pointerEvents: "none",
+    });
+    document.body.appendChild(t);
+    setTimeout(() => t.style.opacity = "0", 2800);
+    setTimeout(() => t.remove(), 3200);
+}
+
+// ── Toggle UI ─────────────────────────────────────────────────────────────────
+
+function injectUI() {
+    const interval = setInterval(() => {
+        const target = document.querySelector(".lol-social-roster") ||
+                       document.querySelector(".parties-social-chat-component");
+        if (!target || document.getElementById("aq-panel")) {
+            if (document.getElementById("aq-panel")) clearInterval(interval);
+            return;
+        }
+        clearInterval(interval);
+
+        const panel = document.createElement("div");
+        panel.id = "aq-panel";
+        Object.assign(panel.style, {
+            padding: "10px 14px", background: "#010a13",
+            borderTop: "1px solid #1e2328", borderBottom: "1px solid #1e2328",
+            marginBottom: "4px",
+        });
+
+        const label = document.createElement("div");
+        label.textContent = "Auto Queue";
+        Object.assign(label.style, {
+            color: "#a09b8c", fontSize: "11px", letterSpacing: "0.08em",
+            textTransform: "uppercase", marginBottom: "8px",
+            fontFamily: "LoL Display, Arial, sans-serif",
+        });
+
+        const row = document.createElement("div");
+        Object.assign(row.style, { display: "flex", alignItems: "center", gap: "10px" });
+
+        const wrap = document.createElement("div");
+        Object.assign(wrap.style, { position: "relative", width: "36px", height: "18px", cursor: "pointer", flexShrink: "0" });
+
+        const track = document.createElement("div");
+        const thumb = document.createElement("div");
+        Object.assign(track.style, { position: "absolute", inset: "0", borderRadius: "9px", border: "1px solid", transition: "all 0.2s" });
+        Object.assign(thumb.style, { position: "absolute", top: "2px", width: "12px", height: "12px", borderRadius: "50%", background: "#f0e6d3", transition: "left 0.2s" });
+
+        const status = document.createElement("div");
+        Object.assign(status.style, { fontSize: "12px", fontFamily: "LoL Display, Arial, sans-serif", transition: "color 0.2s" });
+
+        function update() {
+            track.style.background = enabled ? "#c89b3c" : "#1e2328";
+            track.style.borderColor = enabled ? "#c89b3c" : "#3c3c41";
+            thumb.style.left = enabled ? "19px" : "2px";
+            status.style.color = enabled ? "#c89b3c" : "#5b5a56";
+            status.textContent = enabled ? "Enabled — Honor + Ranked Solo/Duo" : "Disabled";
+        }
+        update();
+
+        wrap.addEventListener("click", () => {
+            enabled = !enabled;
+            update();
+            showToast(`Auto Queue ${enabled ? "enabled" : "disabled"}`);
+        });
+
+        wrap.appendChild(track);
+        wrap.appendChild(thumb);
+        row.appendChild(wrap);
+        row.appendChild(status);
+        panel.appendChild(label);
+        panel.appendChild(row);
+        target.prepend(panel);
+    }, 1000);
+}

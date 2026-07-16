@@ -1,0 +1,109 @@
+/**
+ * @author llasrr
+ * @name clean-client
+ * @description Strip the League client down to Ranked Solo/Duo only 🐧
+ */
+
+// ── Static CSS hides ──────────────────────────────────────────────────────────
+
+const style = document.createElement("style");
+style.textContent = `
+    .activity-center__tabs_container,
+    .activity-center-metagame-activity__header-container,
+    .activity-center__background-component_container,
+    .persistent-control-panel,
+    .pregame-chat-box,
+    .right-nav-menu,
+    .left-nav-menu,
+    lol-uikit-navigation-item[item-id="challenges-collection"],
+    lol-uikit-navigation-item[item-id="profile-main-highlights"],
+    .social-button,
+    .notifications-button,
+    .missions-tracker-button-component,
+    .custom-game-tournament-code-container,
+    [data-clean-client-hidden="true"] {
+        display: none !important;
+    }
+
+    .navbar-blur {
+        backdrop-filter: none !important;
+        background: transparent !important;
+    }
+
+    .lobby-header-overlay,
+    .lobby-footer-overlay,
+    .v2-header-component,
+    .v2-footer-component {
+        background: transparent !important;
+        backdrop-filter: none !important;
+        box-shadow: none !important;
+    }
+`;
+(document.head || document.documentElement).appendChild(style);
+
+// ── Dynamic filtering (game type cards + nav tabs) ────────────────────────────
+
+function norm(text) {
+    return (text || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function isSummonersRift(card) {
+    const title = norm(card.querySelector(".parties-game-type-card-name")?.textContent);
+    return title === "summoner's rift" || title === "summoners rift";
+}
+
+function isRanked(text) {
+    return /\branked\b/.test(text);
+}
+
+function hide(el, hidden) {
+    if (!el) return;
+    if (hidden) el.dataset.cleanClientHidden = "true";
+    else delete el.dataset.cleanClientHidden;
+}
+
+function applyFilters(root = document) {
+    if (!root?.querySelectorAll) return;
+
+    // Hide all mode nav tabs except PvP
+    root.querySelectorAll(".parties-game-navs-item").forEach((item) => {
+        hide(item, norm(item.textContent) !== "pvp");
+    });
+
+    // Hide all game type cards except Summoner's Rift ranked
+    root.querySelectorAll(".game-type-card").forEach((card) => {
+        const categories = Array.from(card.querySelectorAll(".parties-game-type-card-category-div"));
+        if (categories.length === 0) return;
+
+        if (!isSummonersRift(card)) {
+            hide(card, true);
+            categories.forEach((c) => hide(c, true));
+            return;
+        }
+
+        let hasRanked = false;
+        categories.forEach((c) => {
+            const keep = isRanked(norm(c.textContent));
+            if (keep) hasRanked = true;
+            hide(c, !keep);
+        });
+        hide(card, !hasRanked);
+    });
+}
+
+// ── MutationObserver to catch dynamically loaded elements ─────────────────────
+
+window.addEventListener("load", () => {
+    applyFilters();
+
+    const observer = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+            for (const node of m.addedNodes) {
+                if (node.nodeType !== 1) continue;
+                applyFilters(node);
+            }
+        }
+    });
+
+    observer.observe(document.body, { childList: true, subtree: true });
+});
