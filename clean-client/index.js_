@@ -8,6 +8,10 @@
 
 const style = document.createElement("style");
 style.textContent = `
+    /* #activity-center is the whole home-screen promo panel (skin ads, buy-now
+       carousel, patch notes / event tabs). Hiding the root covers all of it
+       instead of chasing individual skin/event classes that change often. */
+    #activity-center,
     .activity-center__tabs_container,
     .activity-center-metagame-activity__header-container,
     .activity-center__background-component_container,
@@ -20,7 +24,9 @@ style.textContent = `
     .social-button,
     .notifications-button,
     .missions-tracker-button-component,
-    .custom-game-tournament-code-container,
+    /* Gear icon and RP top-up button, verified against pasted markup. */
+    .app-controls-settings,
+    .currency-rp-top-up,
     [data-clean-client-hidden="true"] {
         display: none !important;
     }
@@ -52,8 +58,8 @@ function isSummonersRift(card) {
     return title === "summoner's rift" || title === "summoners rift";
 }
 
-function isRanked(text) {
-    return /\branked\b/.test(text);
+function isKeptMode(text) {
+    return /\branked\b/.test(text) || /\bdraft\b/.test(text);
 }
 
 function hide(el, hidden) {
@@ -70,7 +76,7 @@ function applyFilters(root = document) {
         hide(item, norm(item.textContent) !== "pvp");
     });
 
-    // Hide all game type cards except Summoner's Rift ranked
+    // Hide all game type cards except Summoner's Rift ranked/draft
     root.querySelectorAll(".game-type-card").forEach((card) => {
         const categories = Array.from(card.querySelectorAll(".parties-game-type-card-category-div"));
         if (categories.length === 0) return;
@@ -81,13 +87,13 @@ function applyFilters(root = document) {
             return;
         }
 
-        let hasRanked = false;
+        let hasKept = false;
         categories.forEach((c) => {
-            const keep = isRanked(norm(c.textContent));
-            if (keep) hasRanked = true;
+            const keep = isKeptMode(norm(c.textContent));
+            if (keep) hasKept = true;
             hide(c, !keep);
         });
-        hide(card, !hasRanked);
+        hide(card, !hasKept);
     });
 }
 
