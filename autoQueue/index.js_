@@ -1,10 +1,39 @@
 /**
  * @author llasrr
  * @name auto-queue
- * @description Auto honor + auto re-queue for Ranked Solo/Duo 🐧
+ * @description Auto honor + auto re-queue for Ranked Solo/Duo, Normal Draft, Co-op vs. AI Intro, and ARAM Mayhem 🐧
  */
 
-const QUEUE_ID = 420; // Ranked Solo/Duo
+// Merge of auto-queue (ranked) + auto-queue-normals into one plugin/picker.
+// Blind Pick (430) and Quickplay/Swift Play (490) removed - Blind Pick no
+// longer exists in-client, Swift Play intentionally left out.
+//
+// ARAM Mayhem (2400) is a rotating Featured Game Mode, not a permanent
+// queue - it leaves rotation between events and its queueId has changed
+// before when it comes back. If re-queuing for it suddenly stops working,
+// check the mode picker in-client for its current data-queue-id and update
+// the entry below.
+const QUEUES = {
+    420: "Ranked Solo/Duo",
+    400: "Normal Draft Pick",
+    870: "Co-op vs. AI Intro",
+    2400: "ARAM: Mayhem",
+};
+const STORAGE_KEY = "aq-queue";
+
+function loadQueueId() {
+    try {
+        const saved = Number(localStorage.getItem(STORAGE_KEY));
+        if (QUEUES[saved]) return saved;
+    } catch {}
+    return 420; // default: Ranked Solo/Duo
+}
+
+function saveQueueId(id) {
+    try { localStorage.setItem(STORAGE_KEY, String(id)); } catch {}
+}
+
+let queueId = loadQueueId();
 let enabled = true;
 let armed = false;
 let queuing = false;
@@ -73,6 +102,17 @@ async function autoHonor(context) {
     }
 }
 
+// ── Manual lobby switch (picker click) ────────────────────────────────────────
+
+async function enterLobby(id) {
+    try {
+        await lcu("POST", "/lol-lobby/v2/lobby", { queueId: id });
+        showToast(`Entered ${QUEUES[id]} lobby`);
+    } catch (e) {
+        console.error("[auto-queue] Enter lobby error:", e);
+    }
+}
+
 // ── Auto re-queue ─────────────────────────────────────────────────────────────
 
 async function reQueue() {
@@ -81,10 +121,10 @@ async function reQueue() {
     try {
         await lcu("POST", "/lol-lobby/v2/play-again");
         await new Promise(r => setTimeout(r, 500));
-        await lcu("POST", "/lol-lobby/v2/lobby", { queueId: QUEUE_ID });
+        await lcu("POST", "/lol-lobby/v2/lobby", { queueId });
         await new Promise(r => setTimeout(r, 500));
         await lcu("POST", "/lol-lobby/v2/lobby/matchmaking/search");
-        showToast("Re-queuing for Ranked Solo/Duo…");
+        showToast(`Re-queuing for ${QUEUES[queueId]}…`);
     } finally {
         queuing = false;
     }
@@ -196,7 +236,7 @@ function injectUI() {
             track.style.borderColor = enabled ? "#c89b3c" : "#3c3c41";
             thumb.style.left = enabled ? "19px" : "2px";
             status.style.color = enabled ? "#c89b3c" : "#5b5a56";
-            status.textContent = enabled ? "Enabled — Honor + Ranked Solo/Duo" : "Disabled";
+            status.textContent = enabled ? `Enabled — Honor + ${QUEUES[queueId]}` : "Disabled";
         }
         update();
 
@@ -206,12 +246,34 @@ function injectUI() {
             showToast(`Auto Queue ${enabled ? "enabled" : "disabled"}`);
         });
 
+        // Queue picker (Ranked / Normal Draft / Co-op vs. AI Intro / ARAM Mayhem)
+        const select = document.createElement("select");
+        Object.assign(select.style, {
+            marginTop: "8px", width: "100%", background: "#1e2328",
+            color: "#f0e6d3", border: "1px solid #3c3c41", padding: "3px 6px",
+            fontSize: "12px", fontFamily: "LoL Display, Arial, sans-serif",
+        });
+        for (const [id, name] of Object.entries(QUEUES)) {
+            const opt = document.createElement("option");
+            opt.value = id;
+            opt.textContent = name;
+            opt.selected = Number(id) === queueId;
+            select.appendChild(opt);
+        }
+        select.addEventListener("change", () => {
+            queueId = Number(select.value);
+            saveQueueId(queueId);
+            update();
+            enterLobby(queueId);
+        });
+
         wrap.appendChild(track);
         wrap.appendChild(thumb);
         row.appendChild(wrap);
         row.appendChild(status);
         panel.appendChild(label);
         panel.appendChild(row);
+        panel.appendChild(select);
         target.prepend(panel);
     }, 1000);
 }
