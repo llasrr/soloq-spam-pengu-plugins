@@ -24,8 +24,7 @@ style.textContent = `
     .social-button,
     .notifications-button,
     .missions-tracker-button-component,
-    /* Gear icon and RP top-up button, verified against pasted markup. */
-    .app-controls-settings,
+    /* RP top-up button, verified against pasted markup. */
     .currency-rp-top-up,
     [data-clean-client-hidden="true"] {
         display: none !important;
@@ -113,3 +112,73 @@ window.addEventListener("load", () => {
 
     observer.observe(document.body, { childList: true, subtree: true });
 });
+
+// ── Keep "Close Client During Game" always enabled ────────────────────────────
+
+// Riot bug workaround: the "Close Client During Game" setting
+// (<input name="closeLeagueClientDuringGame">) flips back to off whenever you
+// enter a lobby and again after a game ends. The client stores it in the
+// local preferences under the "lol-user-experience" section
+// (LCULocalPreferences.yaml), which the LCU exposes as the "local" settings
+// category below. We re-assert it on load, on every gameflow phase change, any
+// time that settings category changes, and on a slow timer as a safety net.
+//
+// NOTE: the endpoint path/body shape is inferred from where the key is stored,
+// not verified against a live client - failures are logged to the devtools
+// console with the "[clean-client]" prefix so they're easy to spot.
+const UX_SETTINGS_PATH = "/lol-settings/v2/local/lol-user-experience";
+const CLOSE_CLIENT_KEY = "closeLeagueClientDuringGame";
+let enforcingCloseClient = false;
+
+async function enforceCloseClientSetting(reason) {
+    if (enforcingCloseClient) return;
+    enforcingCloseClient = true;
+    try {
+        const res = await fetch(UX_SETTINGS_PATH);
+        if (!res.ok) {
+            console.warn(`[clean-client] GET ${UX_SETTINGS_PATH} -> ${res.status} (${reason})`);
+            return;
+        }
+        const current = await res.json();
+        if (current?.data?.[CLOSE_CLIENT_KEY] === true) return; // already on
+
+        // Send the whole existing data object back with the key flipped on, so
+        // nothing else in this category is lost whether PATCH merges or replaces.
+        const body = {
+            data: { ...(current?.data || {}), [CLOSE_CLIENT_KEY]: true },
+            schemaVersion: current?.schemaVersion ?? 1,
+        };
+        const patch = await fetch(UX_SETTINGS_PATH, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        });
+        if (patch.ok) {
+            console.log(`[clean-client] Re-enabled "Close Client During Game" (${reason})`);
+        } else {
+            console.warn(`[clean-client] PATCH ${UX_SETTINGS_PATH} -> ${patch.status} (${reason})`);
+        }
+    } catch (e) {
+        console.error("[clean-client] Close-client enforce error:", e);
+    } finally {
+        enforcingCloseClient = false;
+    }
+}
+
+export function init(context) {
+    enforceCloseClientSetting("init");
+
+    // Lobby entry / game start / game end all pass through a gameflow phase change.
+    context.socket.observe("/lol-gameflow/v1/gameflow-phase", () => {
+        enforceCloseClientSetting("gameflow");
+    });
+
+    // Catch Riot's bug resetting it directly (re-checks first, so no loop when
+    // our own write triggers this event).
+    context.socket.observe(UX_SETTINGS_PATH, () => {
+        enforceCloseClientSetting("settings-changed");
+    });
+
+    // Safety net in case neither event fires.
+    setInterval(() => enforceCloseClientSetting("timer"), 60000);
+}
